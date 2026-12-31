@@ -99,6 +99,10 @@ class TwoFactorController
             'otp' => 'required',
         ]);
 
+        if ($this->hasTooManyAttempts('confirm')) {
+            return response()->json(['message' => __('Too many attempts!')], 429);
+        }
+
         $otp = request()->get('otp');
         request()->merge(['one_time_password' => $otp]);
 
@@ -148,15 +152,8 @@ class TwoFactorController
 
     public function authenticate(Request $request)
     {
-        if (config('nova-two-factor.enable_max_attempts')) {
-            $throttleKey = 'nova-two-factor:authenticate:'.$this->novaUser()->id;
-            $attempts = config('nova-two-factor.max_attempts_per_minute');
-
-            if (RateLimiter::tooManyAttempts($throttleKey, $attempts)) {
-                return back()->withErrors([__('Too many attempts!')]);
-            }
-
-            RateLimiter::hit($throttleKey);
+        if ($this->hasTooManyAttempts('authenticate')) {
+            return back()->withErrors([__('Too many attempts!')]);
         }
 
         $authenticator = app(TwoFaAuthenticator::class)->boot(request());
@@ -177,6 +174,10 @@ class TwoFactorController
             return view('nova-two-factor::recover');
         }
 
+        if ($this->hasTooManyAttempts('recover')) {
+            return back()->withErrors([__('Too many attempts!')]);
+        }
+
         if (Hash::check($request->get('recovery_code'), $this->novaUser()->twoFa->recovery)) {
             // reset 2fa
             $this->novaUser()->twoFa()->delete();
@@ -189,6 +190,10 @@ class TwoFactorController
 
     public function validatePrompt(Request $request)
     {
+        if ($this->hasTooManyAttempts('prompt')) {
+            return response()->json(['message' => __('Too many attempts!')], 429);
+        }
+
         $authenticator = app(TwoFaAuthenticator::class)->boot($request);
 
         if ($authenticator->isValidOtp()) {
@@ -203,6 +208,23 @@ class TwoFactorController
         return response()->json([
             'message' => __('Incorrect OTP'),
         ], 422);
+    }
+
+    private function hasTooManyAttempts(string $action): bool
+    {
+        if (! config('nova-two-factor.enable_max_attempts')) {
+            return false;
+        }
+
+        $throttleKey = "nova-two-factor:{$action}:".$this->novaUser()->id;
+
+        if (RateLimiter::tooManyAttempts($throttleKey, config('nova-two-factor.max_attempts_per_minute'))) {
+            return true;
+        }
+
+        RateLimiter::hit($throttleKey);
+
+        return false;
     }
 
     public function clear(Request $request)
